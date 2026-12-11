@@ -1,6 +1,7 @@
 
 import express from "express";
 import cors from "cors";
+import authRoutes from "./routes/authRoutes.js";
 
 const app = express();
 
@@ -13,6 +14,9 @@ app.use(
     credentials: true,
   })
 );
+
+// Authentication routes
+app.use("/api/auth", authRoutes);
 
 // Health check route
 app.get("/api/health", (req, res) => {
