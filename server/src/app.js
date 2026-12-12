@@ -2,6 +2,7 @@
 import express from "express";
 import cors from "cors";
 import authRoutes from "./routes/authRoutes.js";
+import transactionRoutes from "./routes/transactionRoutes.js";
 
 const app = express();
 
@@ -25,5 +26,7 @@ app.get("/api/health", (req, res) => {
     message: "Expense Tracker API is running",
   });
 });
+
+app.use("/api/transactions", transactionRoutes);
 
 export default app;
