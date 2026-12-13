@@ -1,188 +1,365 @@
 
+import mongoose from "mongoose";
 import Transaction from "../models/Transaction.js";
 import Category from "../models/Category.js";
 
-// Create a new transaction
+// Validate MongoDB ObjectId
+const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
+// Validate date in YYYY-MM-DD format
+const isValidDate = (value) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+
+  const date = new Date(`${value}T00:00:00.000Z`);
+
+  return (
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
+  );
+};
+
+// Escape special characters in search input
+const escapeRegex = (value) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// CREATE TRANSACTION
 export const createTransaction = async (req, res) => {
   try {
-    const {
-      type,
-      amount,
-      category,
-      description,
-      date,
-    } = req.body;
+    const { type, amount, category, description, date } = req.body;
 
-    // Validate required fields
-    if (!type || !amount || !category) {
+    if (!type || amount === undefined || !category) {
       return res.status(400).json({
         success: false,
         message: "Type, amount and category are required",
       });
     }
 
-    // Validate transaction type
     if (!["income", "expense"].includes(type)) {
       return res.status(400).json({
         success: false,
-        message: "Transaction type must be income or expense",
+        message: "Invalid transaction type",
       });
     }
 
-    // Validate amount
-    if (
-      typeof amount !== "number" ||
-      !Number.isFinite(amount) ||
-      amount <= 0
-    ) {
+    const parsedAmount = Number(amount);
+
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       return res.status(400).json({
         success: false,
         message: "Amount must be a positive number",
       });
     }
 
-    // Validate category ID
-    if (
-      typeof category !== "string" ||
-      !/^[a-fA-F0-9]{24}$/.test(category)
-    ) {
+    if (!isValidId(category)) {
       return res.status(400).json({
         success: false,
         message: "Invalid category ID",
       });
     }
 
-    // Find category belonging to the logged-in user
-    const existingCategory = await Category.findOne({
+    if (date && Number.isNaN(new Date(date).getTime())) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid transaction date",
+      });
+    }
+
+    const categoryExists = await Category.findOne({
       _id: category,
       userId: req.userId,
     });
 
-    if (!existingCategory) {
+    if (!categoryExists) {
       return res.status(404).json({
         success: false,
         message: "Category not found",
       });
     }
 
-    // Ensure category type matches transaction type
-    if (existingCategory.type !== type) {
+    if (categoryExists.type !== type) {
       return res.status(400).json({
         success: false,
-        message: "Category type must match transaction type",
+        message: "Transaction type must match category type",
       });
     }
 
-    // Create transaction
     const transaction = await Transaction.create({
       userId: req.userId,
       type,
-      amount,
-      category: existingCategory._id,
+      amount: parsedAmount,
+      category,
       description,
-      date,
+      date: date || Date.now(),
     });
+
     await transaction.populate("category", "name type");
+
     return res.status(201).json({
       success: true,
       message: "Transaction created successfully",
       transaction,
     });
-
   } catch (error) {
-    console.error("Create transaction error:", error);
-
     return res.status(500).json({
       success: false,
-      message: "Server error while creating transaction",
+      message: "Failed to create transaction",
+      error: error.message,
     });
   }
 };
 
-
-// Get all transactions of the logged-in user
+// GET TRANSACTIONS WITH SEARCH, FILTERS, SORTING AND PAGINATION
 export const getTransactions = async (req, res) => {
   try {
-    const transactions = await Transaction.find({
+    const {
+      search,
+      type,
+      category,
+      startDate,
+      endDate,
+      minAmount,
+      maxAmount,
+      sortBy = "date",
+      order = "desc",
+      page = "1",
+      limit = "10",
+    } = req.query;
+
+    const filter = {
       userId: req.userId,
-    })
-      .populate("category", "name type")
-      .sort({ date: -1, createdAt: -1 });
+    };
 
-    return res.status(200).json({
-      success: true,
-      count: transactions.length,
-      transactions,
-    });
+    // Search by description
+    if (search !== undefined) {
+      if (typeof search !== "string" || search.length > 100) {
+        return res.status(400).json({
+          success: false,
+          message: "Search must be a string of at most 100 characters",
+        });
+      }
 
-  } catch (error) {
-    console.error("Get transactions error:", error);
+      if (search.trim()) {
+        filter.description = {
+          $regex: escapeRegex(search.trim()),
+          $options: "i",
+        };
+      }
+    }
 
-    return res.status(500).json({
-      success: false,
-      message: "Server error while fetching transactions",
-    });
-  }
-};
-
-
-// Update an existing transaction
-
-export const updateTransaction = async (req, res) => {
-  try {
-    const { type, amount, category, description, date } = req.body;
-
-    const updates = {};
-
-    // Validate transaction type
+    // Filter by transaction type
     if (type !== undefined) {
       if (!["income", "expense"].includes(type)) {
         return res.status(400).json({
           success: false,
-          message: "Transaction type must be income or expense",
+          message: "Type must be income or expense",
         });
       }
 
-      updates.type = type;
+      filter.type = type;
     }
 
-    // Validate amount
-    if (amount !== undefined) {
+    // Filter by category
+    if (category !== undefined) {
+      if (!isValidId(category)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid category ID",
+        });
+      }
+
+      const categoryExists = await Category.findOne({
+        _id: category,
+        userId: req.userId,
+      });
+
+      if (!categoryExists) {
+        return res.status(404).json({
+          success: false,
+          message: "Category not found",
+        });
+      }
+
+      filter.category = category;
+    }
+
+    // Filter by date range
+    if (startDate !== undefined || endDate !== undefined) {
       if (
-        typeof amount !== "number" ||
-        !Number.isFinite(amount) ||
-        amount <= 0
+        (startDate !== undefined && !isValidDate(startDate)) ||
+        (endDate !== undefined && !isValidDate(endDate))
       ) {
         return res.status(400).json({
           success: false,
-          message: "Amount must be a positive number",
+          message: "Dates must be valid and use YYYY-MM-DD format",
         });
       }
 
-      updates.amount = amount;
-    }
-
-    // Validate description
-    if (description !== undefined) {
-      if (typeof description !== "string") {
+      if (startDate && endDate && startDate > endDate) {
         return res.status(400).json({
           success: false,
-          message: "Description must be a string",
+          message: "Start date cannot be after end date",
         });
       }
 
-      updates.description = description.trim();
+      filter.date = {};
+
+      if (startDate) {
+        filter.date.$gte = new Date(`${startDate}T00:00:00.000Z`);
+      }
+
+      if (endDate) {
+        const exclusiveEndDate = new Date(
+          `${endDate}T00:00:00.000Z`
+        );
+
+        exclusiveEndDate.setUTCDate(
+          exclusiveEndDate.getUTCDate() + 1
+        );
+
+        filter.date.$lt = exclusiveEndDate;
+      }
     }
 
-    // Validate date
-    if (date !== undefined) {
-      updates.date = date;
+    // Filter by amount range
+    const amountFilter = {};
+
+    if (minAmount !== undefined) {
+      const min = Number(minAmount);
+
+      if (!Number.isFinite(min) || min < 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Minimum amount must be a valid non-negative number",
+        });
+      }
+
+      amountFilter.$gte = min;
     }
 
-    // Find the existing transaction
+    if (maxAmount !== undefined) {
+      const max = Number(maxAmount);
+
+      if (!Number.isFinite(max) || max < 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Maximum amount must be a valid non-negative number",
+        });
+      }
+
+      amountFilter.$lte = max;
+    }
+
+    if (
+      amountFilter.$gte !== undefined &&
+      amountFilter.$lte !== undefined &&
+      amountFilter.$gte > amountFilter.$lte
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Minimum amount cannot exceed maximum amount",
+      });
+    }
+
+    if (Object.keys(amountFilter).length > 0) {
+      filter.amount = amountFilter;
+    }
+
+    // Validate sorting
+    if (!["date", "amount", "createdAt"].includes(sortBy)) {
+      return res.status(400).json({
+        success: false,
+        message: "sortBy must be date, amount or createdAt",
+      });
+    }
+
+    if (!["asc", "desc"].includes(order)) {
+      return res.status(400).json({
+        success: false,
+        message: "Order must be asc or desc",
+      });
+    }
+
+    const sortOrder = order === "asc" ? 1 : -1;
+
+    const sort = {
+      [sortBy]: sortOrder,
+    };
+
+    // Add a secondary sort for consistent results
+    if (sortBy !== "createdAt") {
+      sort.createdAt = -1;
+    }
+
+    // Validate pagination
+    const currentPage = Number(page);
+    const pageLimit = Number(limit);
+
+    if (
+      !Number.isInteger(currentPage) ||
+      currentPage < 1 ||
+      !Number.isInteger(pageLimit) ||
+      pageLimit < 1 ||
+      pageLimit > 100
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Page must be positive and limit must be between 1 and 100",
+      });
+    }
+
+    const skip = (currentPage - 1) * pageLimit;
+
+    // Fetch transactions and total count together
+    const [transactions, totalTransactions] = await Promise.all([
+      Transaction.find(filter)
+        .populate("category", "name type")
+        .sort(sort)
+        .skip(skip)
+        .limit(pageLimit),
+
+      Transaction.countDocuments(filter),
+    ]);
+
+    const totalPages = Math.ceil(totalTransactions / pageLimit);
+
+    return res.status(200).json({
+      success: true,
+      transactions,
+      pagination: {
+        currentPage,
+        totalPages,
+        totalTransactions,
+        limit: pageLimit,
+        hasNextPage: currentPage < totalPages,
+        hasPrevPage: currentPage > 1 && totalPages > 0,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch transactions",
+      error: error.message,
+    });
+  }
+};
+
+// UPDATE TRANSACTION
+export const updateTransaction = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { type, amount, category, description, date } = req.body;
+
+    if (!isValidId(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid transaction ID",
+      });
+    }
+
     const existingTransaction = await Transaction.findOne({
-      _id: req.params.id,
+      _id: id,
       userId: req.userId,
     });
 
@@ -193,59 +370,109 @@ export const updateTransaction = async (req, res) => {
       });
     }
 
-    // Validate category if provided
+    const updates = {};
+
+    if (type !== undefined) {
+      if (!["income", "expense"].includes(type)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid transaction type",
+        });
+      }
+
+      updates.type = type;
+    }
+
+    if (amount !== undefined) {
+      const parsedAmount = Number(amount);
+
+      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Amount must be a positive number",
+        });
+      }
+
+      updates.amount = parsedAmount;
+    }
+
     if (category !== undefined) {
-      if (
-        typeof category !== "string" ||
-        !/^[a-fA-F0-9]{24}$/.test(category)
-      ) {
+      if (!isValidId(category)) {
         return res.status(400).json({
           success: false,
           message: "Invalid category ID",
         });
       }
 
-      const existingCategory = await Category.findOne({
+      const categoryExists = await Category.findOne({
         _id: category,
         userId: req.userId,
       });
 
-      if (!existingCategory) {
+      if (!categoryExists) {
         return res.status(404).json({
           success: false,
           message: "Category not found",
         });
       }
 
-      updates.category = existingCategory._id;
+      updates.category = category;
     }
 
-    // Determine final transaction type and category
-    const finalType = updates.type || existingTransaction.type;
-    const finalCategoryId = updates.category || existingTransaction.category;
+    if (description !== undefined) {
+      if (typeof description !== "string") {
+        return res.status(400).json({
+          success: false,
+          message: "Description must be a string",
+        });
+      }
 
-    const finalCategory = await Category.findOne({
-      _id: finalCategoryId,
-      userId: req.userId,
-    });
+      updates.description = description;
+    }
 
-    if (!finalCategory || finalCategory.type !== finalType) {
-      return res.status(400).json({
-        success: false,
-        message: "Category type must match transaction type",
-      });
+    if (date !== undefined) {
+      if (Number.isNaN(new Date(date).getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid transaction date",
+        });
+      }
+
+      updates.date = date;
     }
 
     if (Object.keys(updates).length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Provide at least one valid field to update",
+        message: "Provide at least one field to update",
       });
     }
 
-    const transaction = await Transaction.findOneAndUpdate(
+    const finalType = updates.type || existingTransaction.type;
+    const finalCategory = updates.category || existingTransaction.category;
+
+    const categoryForValidation = await Category.findOne({
+      _id: finalCategory,
+      userId: req.userId,
+    });
+
+    if (!categoryForValidation) {
+      return res.status(404).json({
+        success: false,
+        message: "Category not found",
+      });
+    }
+
+    if (categoryForValidation.type !== finalType) {
+      return res.status(400).json({
+        success: false,
+        message: "Transaction type must match category type",
+      });
+    }
+
+    const updatedTransaction = await Transaction.findOneAndUpdate(
       {
-        _id: req.params.id,
+        _id: id,
         userId: req.userId,
       },
       { $set: updates },
@@ -253,43 +480,39 @@ export const updateTransaction = async (req, res) => {
         new: true,
         runValidators: true,
       }
-    );
-    await transaction.populate("category", "name type");
+    ).populate("category", "name type");
+
     return res.status(200).json({
       success: true,
       message: "Transaction updated successfully",
-      transaction,
+      transaction: updatedTransaction,
     });
-
   } catch (error) {
-    console.error("Update transaction error:", error);
-
-    if (
-      error.name === "ValidationError" ||
-      error.name === "CastError"
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid transaction data",
-      });
-    }
-
     return res.status(500).json({
       success: false,
-      message: "Server error while updating transaction",
+      message: "Failed to update transaction",
+      error: error.message,
     });
   }
 };
- // Delete an existing transaction
+
+// DELETE TRANSACTION
 export const deleteTransaction = async (req, res) => {
   try {
-    // Find and delete only the logged-in user's transaction
+    const { id } = req.params;
+
+    if (!isValidId(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid transaction ID",
+      });
+    }
+
     const transaction = await Transaction.findOneAndDelete({
-      _id: req.params.id,
+      _id: id,
       userId: req.userId,
     });
 
-    // Check whether transaction exists
     if (!transaction) {
       return res.status(404).json({
         success: false,
@@ -301,20 +524,11 @@ export const deleteTransaction = async (req, res) => {
       success: true,
       message: "Transaction deleted successfully",
     });
-
   } catch (error) {
-    console.error("Delete transaction error:", error);
-
-    if (error.name === "CastError") {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid transaction ID",
-      });
-    }
-
     return res.status(500).json({
       success: false,
-      message: "Server error while deleting transaction",
+      message: "Failed to delete transaction",
+      error: error.message,
     });
   }
 };
