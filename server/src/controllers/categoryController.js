@@ -1,5 +1,6 @@
 
 import Category from "../models/Category.js";
+import Transaction from "../models/Transaction.js";
 
 // Create a new category
 export const createCategory = async (req, res) => {
@@ -132,17 +133,49 @@ export const updateCategory = async (req, res) => {
       });
     }
 
+
+    const existingCategory = await Category.findOne({
+    _id: req.params.id,
+    userId: req.userId,
+    });
+
+    if (!existingCategory) {
+    return res.status(404).json({
+        success: false,
+        message: "Category not found",
+    });
+    }
+
+    // Prevent changing category type when transactions use it
+    if (
+    updates.type !== undefined &&
+    updates.type !== existingCategory.type
+    ) {
+    const existingTransaction = await Transaction.exists({
+        category: existingCategory._id,
+        userId: req.userId,
+    });
+
+    if (existingTransaction) {
+        return res.status(409).json({
+        success: false,
+        message: "Cannot change category type because transactions are using it",
+        });
+    }
+    }
+
     const category = await Category.findOneAndUpdate(
-      {
+    {
         _id: req.params.id,
         userId: req.userId,
-      },
-      { $set: updates },
-      {
+    },
+    { $set: updates },
+    {
         new: true,
         runValidators: true,
-      }
+    }
     );
+
 
     if (!category) {
       return res.status(404).json({
@@ -186,9 +219,10 @@ export const updateCategory = async (req, res) => {
 
 
 // Delete an existing category
+
 export const deleteCategory = async (req, res) => {
   try {
-    const category = await Category.findOneAndDelete({
+    const category = await Category.findOne({
       _id: req.params.id,
       userId: req.userId,
     });
@@ -199,6 +233,24 @@ export const deleteCategory = async (req, res) => {
         message: "Category not found",
       });
     }
+
+    // Check whether transactions use this category
+    const existingTransaction = await Transaction.exists({
+      category: category._id,
+      userId: req.userId,
+    });
+
+    if (existingTransaction) {
+      return res.status(409).json({
+        success: false,
+        message: "Cannot delete category because transactions are using it",
+      });
+    }
+
+    await Category.deleteOne({
+      _id: category._id,
+      userId: req.userId,
+    });
 
     return res.status(200).json({
       success: true,
