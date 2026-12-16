@@ -17,6 +17,8 @@ import Register from "./pages/auth/Register";
 import Dashboard from "./pages/dashboard/Dashboard";
 
 import Transactions from "./pages/transactions/Transactions";
+import Categories from "./pages/categories/Categories";
+
 const App = () => {
   return (
     <BrowserRouter>
@@ -32,6 +34,7 @@ const App = () => {
           <Route element={<DashboardLayout />}>
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/transactions" element={<Transactions />} />
+            <Route path="/categories" element={<Categories />} />
           </Route>
         </Route>
 
