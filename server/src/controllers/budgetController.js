@@ -385,7 +385,7 @@ export const updateBudget = async (req, res) => {
       },
       { $set: updates },
       {
-        new: true,
+        returnDocument: "after",
         runValidators: true,
       }
     ).populate("category", "name type");

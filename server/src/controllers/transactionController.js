@@ -477,7 +477,7 @@ export const updateTransaction = async (req, res) => {
       },
       { $set: updates },
       {
-        new: true,
+          returnDocument: "after",
         runValidators: true,
       }
     ).populate("category", "name type");

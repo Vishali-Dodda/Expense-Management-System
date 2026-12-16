@@ -171,7 +171,7 @@ export const updateCategory = async (req, res) => {
     },
     { $set: updates },
     {
-        new: true,
+        Document: "after",
         runValidators: true,
     }
     );
